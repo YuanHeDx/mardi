@@ -41,7 +41,6 @@ function loadedRoot(
   return {
     ...workspace,
     entries: snapshot.entries,
-    isExpanded: true,
     isLoading: false,
     isTruncated: snapshot.isTruncated,
     error: null,
@@ -57,6 +56,7 @@ export function useWorkspace(initialRoots: RootWorkspace[] = []) {
   const persistenceQueues = useRef(new Map<string, Promise<void>>());
   const rootsRef = useRef(roots);
   const refreshTimers = useRef(new Map<string, number>());
+  const latestScans = useRef(new Map<string, Promise<WorkspaceSnapshot | null>>());
 
   useEffect(() => {
     rootsRef.current = roots;
@@ -83,76 +83,42 @@ export function useWorkspace(initialRoots: RootWorkspace[] = []) {
     [],
   );
 
-  const loadRoot = useCallback(async (rootPath: string) => {
-    setRoots((current) =>
-      current.map((workspace) =>
-        workspace.root.rootPath === rootPath
-          ? {
-              ...workspace,
-              isExpanded: true,
-              isLoading: true,
-              error: null,
-            }
-          : workspace,
-      ),
+  const refreshRoot = useCallback((rootPath: string) => {
+    // A filter refresh, a filesystem notification and a manual expansion can
+    // overlap. Only the latest scan may replace entries, never disclosure state.
+    // An explicit "Open folder" still needs the latest result if a watcher
+    // starts a second scan while the first one is in flight.
+    const scan: Promise<WorkspaceSnapshot | null> = workspaceGateway.listWorkspace(rootPath).then(
+      (snapshot) => {
+        const latest = latestScans.current.get(rootPath);
+        if (latest !== scan) return latest ?? null;
+        setRoots((current) => current.map((workspace) =>
+          workspace.root.rootPath === rootPath ? loadedRoot(workspace, snapshot) : workspace,
+        ));
+        return snapshot;
+      },
+      (caughtError) => {
+        const latest = latestScans.current.get(rootPath);
+        if (latest !== scan) return latest ?? null;
+        const error = messageFromError(caughtError);
+        setRoots((current) => current.map((workspace) =>
+          workspace.root.rootPath === rootPath ? { ...workspace, isLoading: false, error } : workspace,
+        ));
+        return null;
+      },
     );
-
-    try {
-      const snapshot = await workspaceGateway.listWorkspace(rootPath);
-      setRoots((current) =>
-        current.map((workspace) =>
-          workspace.root.rootPath === rootPath
-            ? loadedRoot(workspace, snapshot)
-            : workspace,
-        ),
-      );
-      return snapshot;
-    } catch (caughtError) {
-      const message = messageFromError(caughtError);
-      setRoots((current) =>
-        current.map((workspace) =>
-          workspace.root.rootPath === rootPath
-            ? {
-                ...workspace,
-                entries: null,
-                isExpanded: true,
-                isLoading: false,
-                error: message,
-              }
-            : workspace,
-        ),
-      );
-      return null;
-    }
+    latestScans.current.set(rootPath, scan);
+    return scan;
   }, []);
 
-  const refreshRoot = useCallback(async (rootPath: string) => {
-    try {
-      const snapshot = await workspaceGateway.listWorkspace(rootPath);
-      setRoots((current) =>
-        current.map((workspace) =>
-          workspace.root.rootPath === rootPath
-            ? {
-                ...workspace,
-                entries: snapshot.entries,
-                isLoading: false,
-                isTruncated: snapshot.isTruncated,
-                error: null,
-              }
-            : workspace,
-        ),
-      );
-    } catch (caughtError) {
-      const message = messageFromError(caughtError);
-      setRoots((current) =>
-        current.map((workspace) =>
-          workspace.root.rootPath === rootPath
-            ? { ...workspace, isLoading: false, error: message }
-            : workspace,
-        ),
-      );
-    }
-  }, []);
+  const loadRoot = useCallback((rootPath: string) => {
+    setRoots((current) => current.map((workspace) =>
+      workspace.root.rootPath === rootPath
+        ? { ...workspace, isLoading: true, error: null }
+        : workspace,
+    ));
+    return refreshRoot(rootPath);
+  }, [refreshRoot]);
 
   const refreshAll = useCallback(async () => {
     const rootPaths = rootsRef.current.map(
@@ -271,7 +237,7 @@ export function useWorkspace(initialRoots: RootWorkspace[] = []) {
 
       const project = await workspaceGateway.rememberProjectRoot(rootPath);
       setRoots((current) => [
-        unloadedRoot(project, true),
+        { ...unloadedRoot(project), isExpanded: true },
         ...current.filter(
           (workspace) => workspace.root.rootPath !== project.rootPath,
         ),
@@ -294,11 +260,6 @@ export function useWorkspace(initialRoots: RootWorkspace[] = []) {
         collapsedPaths: workspace.collapsedPaths,
       });
 
-      if (isExpanded && !workspace.entries) {
-        void loadRoot(workspace.root.rootPath);
-        return;
-      }
-
       setRoots((current) =>
         current.map((item) =>
           item.root.rootPath === workspace.root.rootPath
@@ -306,6 +267,9 @@ export function useWorkspace(initialRoots: RootWorkspace[] = []) {
             : item,
         ),
       );
+      if (isExpanded && !workspace.entries && !workspace.isLoading) {
+        void loadRoot(workspace.root.rootPath);
+      }
     },
     [loadRoot, persistViewState],
   );
@@ -359,6 +323,9 @@ export function useWorkspace(initialRoots: RootWorkspace[] = []) {
       await persistenceQueues.current.get(rootPath)?.catch(() => undefined);
       await workspaceGateway.forgetProjectRoot(rootPath);
       persistenceQueues.current.delete(rootPath);
+      latestScans.current.delete(rootPath);
+      window.clearTimeout(refreshTimers.current.get(rootPath));
+      refreshTimers.current.delete(rootPath);
       setRoots((current) =>
         current.filter((workspace) => workspace.root.rootPath !== rootPath),
       );
@@ -466,6 +433,9 @@ export function useWorkspace(initialRoots: RootWorkspace[] = []) {
     [loadRoot, persistViewState],
   );
 
+  const expandPath = useCallback((rootPath: string, path: string) =>
+    setPathExpanded(rootPath, path, true), [setPathExpanded]);
+
   return {
     roots,
     error,
@@ -474,8 +444,7 @@ export function useWorkspace(initialRoots: RootWorkspace[] = []) {
     openWorkspace,
     toggleRoot,
     togglePath,
-    expandPath: (rootPath: string, path: string) =>
-      setPathExpanded(rootPath, path, true),
+    expandPath,
     removeRoot,
     createFile,
     createDirectory,

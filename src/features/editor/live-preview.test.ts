@@ -22,10 +22,10 @@ describe("Markdown Live Preview source projections", () => {
     const doc = "# Heading\n\n**bold** and [link](https://example.com)\n";
     const initial = stateFor(doc);
     expect(initial.sliceDoc()).toBe(doc);
-    expect(entries(initial).some((entry) => entry.from === 0 && entry.to === 2)).toBe(true);
+    expect(entries(initial).some((entry) => entry.from === 0 && entry.to === 2 && !entry.className)).toBe(true);
     const active = initial.update({ selection: { anchor: 4 }, effects: previewFocus.of(true) }).state;
     expect(active.sliceDoc()).toBe(doc);
-    expect(entries(active).some((entry) => entry.from === 0 && entry.to === 2)).toBe(false);
+    expect(entries(active).some((entry) => entry.from === 0 && entry.to === 2 && !entry.className)).toBe(false);
     expect(entries(active).some((entry) => entry.className === "cm-heading cm-heading-1")).toBe(true);
   });
 
@@ -62,9 +62,30 @@ describe("Markdown Live Preview source projections", () => {
     let state = stateFor("# one\n**two**\n*three*");
     state = state.update({ selection: EditorSelection.single(0, state.doc.line(3).from) }).state;
     expect(activeSourceRanges(state, false)).toEqual([{ from: 0, to: state.doc.line(2).to }]);
-    expect(entries(state).some((entry) => entry.from === 0 && entry.to === 2)).toBe(false);
+    expect(entries(state).some((entry) => entry.from === 0 && entry.to === 2 && !entry.className)).toBe(false);
     const multi = EditorState.create({ doc: "a\nb\nc", selection: EditorSelection.create([EditorSelection.cursor(0), EditorSelection.cursor(4)]), extensions: EditorState.allowMultipleSelections.of(true) });
     expect(activeSourceRanges(multi, true)).toEqual([{ from: 0, to: 1 }, { from: 4, to: 5 }]);
+  });
+
+  it("reuses the projection until a caret or selection crosses a line boundary", () => {
+    const doc = "# Heading\n\n**Body**";
+    const first = stateFor(doc).update({ effects: previewFocus.of(true) }).state;
+    const moved = first.update({ selection: { anchor: 4 } }).state;
+    const selected = moved.update({ selection: { anchor: 3, head: 6 } }).state;
+    expect(selected.field(livePreviewField)).toBe(first.field(livePreviewField));
+    const next = selected.update({ selection: { anchor: doc.length } }).state;
+    expect(next.field(livePreviewField)).not.toBe(first.field(livePreviewField));
+    expect(entries(next).some((entry) => entry.from === 0 && entry.to === 2 && !entry.className)).toBe(true);
+  });
+
+  it("bounds the initial projection after a large paste and keeps the insertion point in it", () => {
+    const paste = "## A new heading\n\n".repeat(3000);
+    const start = stateFor("abc");
+    const state = start.update({ changes: { from: 1, insert: paste }, selection: { anchor: paste.length + 1 } }).state;
+    const preview = state.field(livePreviewField);
+    expect(preview.to - preview.from).toBeLessThan(12000);
+    expect(preview.to).toBeGreaterThanOrEqual(paste.length + 1);
+    expect(state.sliceDoc()).toBe("a" + paste + "bc");
   });
 
   it("uses GFM tables and reveals their entire source from keyboard positions", () => {
@@ -91,12 +112,12 @@ describe("Markdown Live Preview source projections", () => {
   it("freezes display decisions during composition and maps them through source edits", () => {
     let state = stateFor("# title\n\n**text**");
     state = state.update({ effects: previewComposition.of(true) }).state;
-    const before = entries(state).filter((entry) => entry.from === 0 && entry.to === 2);
+    const before = entries(state).filter((entry) => entry.from === 0 && entry.to === 2 && !entry.className);
     state = state.update({ selection: { anchor: 4 }, changes: { from: 4, insert: "中" }, effects: previewFocus.of(true) }).state;
     expect(before).toHaveLength(1);
-    expect(entries(state).filter((entry) => entry.from === 0 && entry.to === 2)).toHaveLength(1);
+    expect(entries(state).filter((entry) => entry.from === 0 && entry.to === 2 && !entry.className)).toHaveLength(1);
     state = state.update({ effects: previewComposition.of(false) }).state;
-    expect(entries(state).filter((entry) => entry.from === 0 && entry.to === 2)).toHaveLength(0);
+    expect(entries(state).filter((entry) => entry.from === 0 && entry.to === 2 && !entry.className)).toHaveLength(0);
     expect(state.sliceDoc()).toBe("# ti中tle\n\n**text**");
   });
 

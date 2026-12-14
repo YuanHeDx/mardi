@@ -2,7 +2,7 @@ import { defaultKeymap, cursorLineDown, cursorLineUp, cursorPageDown, cursorPage
 import { syntaxTree } from "@codemirror/language";
 import { EditorSelection, Facet, StateEffect, StateField, type EditorState, type Range } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, keymap, type Command, type DecorationSet, type ViewUpdate } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
+import { NodeWeakMap, type SyntaxNode } from "@lezer/common";
 import { BulletWidget, ImageWidget, TableWidget, TaskWidget, type ResourceContext } from "./live-preview-widgets";
 
 export const resourceContext = Facet.define<ResourceContext, ResourceContext>({
@@ -16,6 +16,7 @@ export const revealPreviewRanges = StateEffect.define<{ from: number; to: number
 
 interface PreviewState {
   decorations: DecorationSet;
+  prefixes: DecorationSet;
   from: number;
   to: number;
   focused: boolean;
@@ -42,8 +43,40 @@ function children(node: SyntaxNode, name?: string): SyntaxNode[] {
   return result;
 }
 
-function decorationsFor(state: EditorState, preview: Omit<PreviewState, "decorations">): DecorationSet {
+// Offsets belong to the table, not the document. Moving an intact table by
+// typing above it must not re-render its HTML or leave stale click targets.
+const tables = new NodeWeakMap<TableWidget>();
+function tableFor(node: SyntaxNode, source: string) {
+  const cached = tables.get(node);
+  if (cached?.source === source) return cached;
+  const rows = children(node).filter((row) => row.name === "TableHeader" || row.name === "TableRow").map((row) => {
+    // Lezer omits empty TableCell nodes. Count parsed delimiters so an empty
+    // column doesn't shift the click targets of later cells.
+    const cells = [row.from - node.from];
+    let column = 0;
+    for (let part = row.firstChild; part; part = part.nextSibling) {
+      if (part.name === "TableDelimiter") {
+        if (part.from !== row.from) column++;
+        cells[column] = part.to - node.from;
+      } else if (part.name === "TableCell") {
+        cells[column] = part.from - node.from;
+      }
+    }
+    return { from: row.from - node.from, cells };
+  });
+  const widget = new TableWidget(source, rows);
+  tables.set(node, widget);
+  return widget;
+}
+
+const inlineClasses: Record<string, string> = {
+  StrongEmphasis: "cm-strong", Emphasis: "cm-emphasis", Strikethrough: "cm-strike",
+  InlineCode: "cm-inline-code", Link: "cm-preview-link", Autolink: "cm-preview-link", URL: "cm-url",
+};
+
+function decorationsFor(state: EditorState, preview: Omit<PreviewState, "decorations" | "prefixes">) {
   const ranges: Range<Decoration>[] = [];
+  const prefixes: Range<Decoration>[] = [];
   const active = [...activeSourceRanges(state, preview.focused), ...preview.revealed];
   const touches = (from: number, to: number) => active.some((range) => range.from <= to && range.to >= from);
   // A selection ending exactly at a block's first source character still has
@@ -99,7 +132,10 @@ function decorationsFor(state: EditorState, preview: Omit<PreviewState, "decorat
           for (const child of children(node)) {
             if (child.name === "CodeMark" || child.name === "CodeInfo") {
               const line = state.doc.lineAt(child.from);
-              addLine(line.from, blockActive ? "cm-code-fence" : "cm-code-fence cm-code-fence-quiet");
+              if (child.name === "CodeMark") {
+                addLine(line.from, blockActive ? "cm-code-fence" : "cm-code-fence cm-code-fence-quiet");
+                addLine(line.from, child.from === node.from ? "cm-code-start" : "cm-code-end");
+              }
               mark(child.from, child.to, "cm-markdown-marker");
             }
           }
@@ -111,11 +147,7 @@ function decorationsFor(state: EditorState, preview: Omit<PreviewState, "decorat
         // whole HTML table beyond the virtualized viewport budget.
         if (entersBlock(node.from, node.to) || node.to - node.from > 24000) decorateLines(node, "cm-table-source");
         else {
-          const rows = children(node).filter((row) => row.name === "TableHeader" || row.name === "TableRow").map((row) => ({
-            from: row.from,
-            cells: children(row, "TableCell").map((cell) => cell.from),
-          }));
-          ranges.push(Decoration.replace({ block: true, widget: new TableWidget(source(), rows) }).range(node.from, node.to));
+          ranges.push(Decoration.replace({ block: true, widget: tableFor(node, source()) }).range(node.from, node.to));
         }
         return false;
       }
@@ -142,7 +174,7 @@ function decorationsFor(state: EditorState, preview: Omit<PreviewState, "decorat
         const line = state.doc.lineAt(node.from);
         addLine(line.from, "cm-list-line");
       }
-      const className = ({ StrongEmphasis: "cm-strong", Emphasis: "cm-emphasis", Strikethrough: "cm-strike", InlineCode: "cm-inline-code", Link: "cm-preview-link", Autolink: "cm-preview-link", URL: "cm-url" } as Record<string, string>)[name];
+      const className = inlineClasses[name];
       if (className) {
         if (name === "Link" || name === "Autolink") {
           const target = children(node, "URL")[0];
@@ -172,29 +204,51 @@ function decorationsFor(state: EditorState, preview: Omit<PreviewState, "decorat
       }
       if (["HeaderMark", "EmphasisMark", "StrikethroughMark", "CodeMark", "QuoteMark"].includes(name)) {
         const parent = node.parent!;
-        mark(node.from, node.to, "cm-markdown-marker");
-        if (!touches(parent.from, parent.to)) {
-          let end = node.to;
-          if (name === "HeaderMark" || name === "QuoteMark") {
-            if (state.sliceDoc(end, end + 1) === " ") end++;
-          }
+        const prefix = name === "HeaderMark" || name === "QuoteMark";
+        const end = node.to + (prefix && state.sliceDoc(node.to, node.to + 1) === " " ? 1 : 0);
+        if (name === "HeaderMark" && node.from === parent.from) {
+          // ATX headings may have up to three leading spaces. Hang them with
+          // the opening hashes, but leave preceding list/quote markers intact.
+          const line = state.doc.lineAt(node.from);
+          const hanging = /^ {0,3}$/.test(state.sliceDoc(line.from, node.from));
+          const from = hanging ? line.from : node.from;
+          if (!touches(parent.from, parent.to)) hide(from, end);
+          else prefixes.push(Decoration.mark({
+            class: "cm-markdown-marker cm-heading-prefix",
+            attributes: hanging ? { style: `--prefix-indent: -${end - from}ch` } : undefined,
+          }).range(from, end));
+        } else if (!touches(parent.from, parent.to)) {
           hide(node.from, end);
-        }
+        } else mark(node.from, node.to, "cm-markdown-marker");
       }
     },
   });
-  return Decoration.set(ranges, true);
+  return { decorations: Decoration.set(ranges, true), prefixes: Decoration.set(prefixes, true) };
 }
+
+function sameActiveLines(before: EditorState, after: EditorState, focused: boolean) {
+  const previous = activeSourceRanges(before, focused);
+  const next = activeSourceRanges(after, focused);
+  if (previous.length !== next.length || previous.some((range, index) =>
+    range.from !== next[index].from || range.to !== next[index].to)) return false;
+  // A selection may end at the very start of an otherwise inactive block.
+  return before.selection.ranges.length === after.selection.ranges.length &&
+    before.selection.ranges.every((range, index) =>
+      before.doc.lineAt(range.head).from === after.doc.lineAt(after.selection.ranges[index].head).from);
+}
+
+const initialWindow = 8000;
+const margin = 3200;
 
 // Block widgets and newline-spanning replacements must be direct state
 // decorations. A viewport plugin cannot legally provide them after layout.
 export const livePreviewField = StateField.define<PreviewState>({
   create(state) {
-    const preview = { from: 0, to: Math.min(state.doc.length, 12000), focused: false, composing: false, context: state.facet(resourceContext), revealed: [] };
-    return { ...preview, decorations: decorationsFor(state, preview) };
+    const preview = { from: 0, to: Math.min(state.doc.length, initialWindow), focused: false, composing: false, context: state.facet(resourceContext), revealed: [] };
+    return { ...preview, ...decorationsFor(state, preview) };
   },
   update(value, transaction) {
-    let next = {
+    const next = {
       ...value,
       from: transaction.changes.mapPos(value.from, -1),
       to: transaction.changes.mapPos(value.to, 1),
@@ -202,19 +256,40 @@ export const livePreviewField = StateField.define<PreviewState>({
       // makes the entered source active, or closes a block that was passed.
       revealed: transaction.selection ? [] : value.revealed.map((range) => ({ from: transaction.changes.mapPos(range.from, -1), to: transaction.changes.mapPos(range.to, 1) })),
     };
-    let changed = transaction.docChanged || transaction.selection !== undefined || syntaxTree(transaction.startState) !== syntaxTree(transaction.state);
+    // Mapping a large paste can turn a small preview window into the entire
+    // document. Cap the provisional range until CM measures the new viewport.
+    if (next.to - next.from > Math.max(initialWindow, value.to - value.from) + margin) {
+      next.from = Math.max(0, transaction.newSelection.main.head - margin);
+      next.to = Math.min(transaction.newDoc.length, next.from + initialWindow);
+    }
+    let changed = transaction.docChanged ||
+      syntaxTree(transaction.startState) !== syntaxTree(transaction.state) ||
+      (transaction.selection !== undefined && (value.revealed.length > 0 ||
+        !sameActiveLines(transaction.startState, transaction.state, value.focused)));
     for (const effect of transaction.effects) {
-      if (effect.is(updateResourceContext)) { next.context = effect.value; changed = true; }
-      if (effect.is(previewFocus)) { next.focused = effect.value; changed = true; }
+      if (effect.is(updateResourceContext) && (next.context.documentPath !== effect.value.documentPath ||
+        next.context.workspaceRoot !== effect.value.workspaceRoot || next.context.generation !== effect.value.generation)) {
+        next.context = effect.value;
+        changed = true;
+      }
+      if (effect.is(previewFocus) && next.focused !== effect.value) { next.focused = effect.value; changed = true; }
       if (effect.is(previewComposition)) { next.composing = effect.value; changed = true; }
       if (effect.is(revealPreviewRanges)) { next.revealed = effect.value; changed = true; }
       if (effect.is(previewWindow)) { next.from = effect.value.from; next.to = effect.value.to; changed = true; }
     }
-    if (next.composing) next.decorations = value.decorations.map(transaction.changes);
-    else if (changed) next.decorations = decorationsFor(transaction.state, next);
-    return next;
+    if (!changed) return value;
+    if (next.composing) return {
+      ...next,
+      decorations: value.decorations.map(transaction.changes),
+      prefixes: value.prefixes.map(transaction.changes),
+    };
+    return { ...next, ...decorationsFor(transaction.state, next) };
   },
-  provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
+  provide: (field) => [
+    EditorView.decorations.from(field, (value) => value.decorations),
+    // A search match inside ### must never duplicate the hanging margin.
+    EditorView.outerDecorations.from(field, (value) => value.prefixes),
+  ],
 });
 
 const windowPlugin = ViewPlugin.fromClass(class {
@@ -229,8 +304,11 @@ const windowPlugin = ViewPlugin.fromClass(class {
       this.frame = null;
       const current = this.view.state.field(livePreviewField);
       const { from, to } = this.view.viewport;
-      if (from >= current.from + 1500 && to <= current.to - 1500) return;
-      const window = { from: Math.max(0, from - 5000), to: Math.min(this.view.state.doc.length, to + 5000) };
+      const length = this.view.state.doc.length;
+      if ((current.from === 0 || from >= current.from + 1000) &&
+          (current.to === length || to <= current.to - 1000) &&
+          current.to - current.from <= to - from + 3 * margin) return;
+      const window = { from: Math.max(0, from - margin), to: Math.min(length, to + margin) };
       if (current.from !== window.from || current.to !== window.to) this.view.dispatch({ effects: previewWindow.of(window) });
     });
   }
@@ -245,7 +323,7 @@ function enterPreviewBeforeMoving(forward: boolean, extend: boolean, page: boole
     if (view.composing || preview.composing) return false;
     let hasFoldedTable = false;
     preview.decorations.between(preview.from, preview.to, (_from, _to, decoration) => {
-      if (decoration.spec.widget instanceof TableWidget) hasFoldedTable = true;
+      if (decoration.spec.widget instanceof TableWidget) { hasFoldedTable = true; return false; }
     });
     if (!hasFoldedTable) return false;
     const blocks: { from: number; to: number }[] = [];
@@ -272,9 +350,10 @@ function enterPreviewBeforeMoving(forward: boolean, extend: boolean, page: boole
  * continuous gesture, document listeners, focus, and edge autoscrolling. */
 const tableMouseSelection = EditorView.mouseSelectionStyle.of((view, down) => {
   if (down.button !== 0 || view.composing || view.state.field(livePreviewField).composing) return null;
-  const cell = down.target instanceof Element ? down.target.closest<HTMLElement>("[data-mardi-table-source]") : null;
-  if (!cell || !view.contentDOM.contains(cell)) return null;
-  let startPos = Number(cell.dataset.mardiTableSource);
+  const cell = down.target instanceof Element ? down.target.closest<HTMLElement>("[data-mardi-table-offset]") : null;
+  const table = cell?.closest(".cm-preview-table");
+  if (!cell || !table || !view.contentDOM.contains(table)) return null;
+  let startPos = view.posAtDOM(table) + Number(cell.dataset.mardiTableOffset);
   if (!Number.isInteger(startPos) || startPos < 0 || startPos > view.state.doc.length) return null;
   let startSelection = view.state.selection;
   const clickType = down.detail || 1;

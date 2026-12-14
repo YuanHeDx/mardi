@@ -87,6 +87,73 @@ describe("document session save and load gates", () => {
     expect(api.session.savedContent).toBe("newer");
   });
 
+  it("finishes writing an undo made during an in-flight save before closing", async () => {
+    await vi.waitFor(() => expect(onCloseRequested).toHaveBeenCalledOnce());
+    const [close] = onCloseRequested.mock.calls[0];
+    const write = deferred<void>();
+    vi.mocked(documentGateway.writeDocument).mockReturnValueOnce(write.promise);
+    setContent("transient");
+    const save = api.save();
+    await vi.waitFor(() => expect(documentGateway.writeDocument).toHaveBeenCalledOnce());
+    setContent(initial.content);
+    const allowClose = vi.fn();
+    const pending = close({ preventDefault: vi.fn() }).then(allowClose);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(allowClose).not.toHaveBeenCalled();
+    write.resolve();
+    await Promise.all([save, pending]);
+    expect(documentGateway.writeDocument).toHaveBeenLastCalledWith(initial.path, initial.content);
+  });
+
+  it("ignores late rename and deletion completions after switching documents", async () => {
+    const generation = api.session.loadGeneration;
+    const approved = await api.confirmDiscardChanges(initial.path, generation);
+    expect(approved).toBeTruthy();
+    vi.mocked(documentGateway.readDocument).mockResolvedValue({ path: "/notes/b.md", name: "b.md", content: "B" });
+    expect(await api.openPath("/notes/b.md")).toBe(true);
+    await vi.waitFor(() => expect(api.session.document?.name).toBe("b.md"));
+    setContent("draft B");
+    flushSync(() => {
+      api.relocateDocument(initial.path, generation, "/notes/new.md", "new.md");
+      api.discardDocument(approved!);
+    });
+    expect(api.session.document).toMatchObject({ path: "/notes/b.md", content: "draft B" });
+    expect(api.dirty).toBe(true);
+  });
+
+  it("keeps typing that happened after deletion was confirmed", async () => {
+    const approved = await api.confirmDiscardChanges(initial.path, api.session.loadGeneration);
+    setContent("new draft");
+    flushSync(() => api.discardDocument(approved!));
+    expect(api.session.document?.content).toBe("new draft");
+    expect(api.session.isMissing).toBe(true);
+    expect(await api.save()).toBe(false);
+    expect(documentGateway.writeDocument).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("keeps the latest external edit when reads overlap (stale failure=%s)", async (failure) => {
+    const first = deferred<DocumentSnapshot>();
+    const second = deferred<DocumentSnapshot>();
+    vi.mocked(documentGateway.locateDocument).mockResolvedValue({ ...initial, fileId: "a" });
+    vi.mocked(documentGateway.readDocument).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const oldEvent = api.reconcileDocumentLocation(["/notes"], [initial.path]);
+    await vi.waitFor(() => expect(documentGateway.readDocument).toHaveBeenCalledOnce());
+    const newEvent = api.reconcileDocumentLocation(["/notes"], [initial.path]);
+    await vi.waitFor(() => expect(documentGateway.readDocument).toHaveBeenCalledTimes(2));
+    if (failure) {
+      second.resolve({ ...initial, content: "latest" });
+      await newEvent;
+      first.reject(new Error("stale"));
+    } else {
+      first.resolve({ ...initial, content: "stale" });
+      await oldEvent;
+      second.resolve({ ...initial, content: "latest" });
+    }
+    await Promise.all([oldEvent, newEvent]);
+    await vi.waitFor(() => expect(api.session.document?.content).toBe("latest"));
+    expect(api.session.error).toBeNull();
+  });
+
   it("does not save marked text on debounce; resumes after composition commits", async () => {
     vi.useFakeTimers();
     flushSync(() => api.setComposing(true, api.session.loadGeneration));
@@ -262,7 +329,7 @@ describe("document session save and load gates", () => {
   it("rejects an old save invocation after a synchronous document discard", async () => {
     setContent("old draft");
     const pending = api.save();
-    flushSync(() => api.discardDocument());
+    flushSync(() => api.discardDocument(api.session));
     expect(await pending).toBe(false);
     expect(documentGateway.writeDocument).not.toHaveBeenCalled();
   });

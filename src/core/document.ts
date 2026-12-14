@@ -5,8 +5,16 @@ export interface DocumentSnapshot {
   fileId?: string | null;
 }
 
+/** Disk reads arrive as strings. Edits can keep an immutable snapshot until
+ * the exact contents are needed for saving or a same-length comparison. */
+export type DocumentContent = string | { readonly length: number; read(): string };
+
+export function readContent(content: DocumentContent): string {
+  return typeof content === "string" ? content : content.read();
+}
+
 export interface DocumentSession {
-  document: DocumentSnapshot | null;
+  document: (Omit<DocumentSnapshot, "content"> & { content: DocumentContent }) | null;
   savedContent: string;
   loadGeneration: number;
   externalRevision: number;
@@ -21,7 +29,7 @@ export type DocumentAction =
   | { type: "relocated"; path: string; name: string; fileId?: string | null }
   | { type: "missing"; message: string }
   | { type: "cleared" }
-  | { type: "contentChanged"; content: string }
+  | { type: "contentChanged"; content: DocumentContent }
   | { type: "saveStarted"; generation: number }
   | { type: "saveCompleted"; content: string; generation: number }
   | { type: "failed"; message: string }
@@ -113,22 +121,26 @@ export function documentReducer(
 }
 
 export function isDocumentDirty(session: DocumentSession): boolean {
-  return Boolean(
-    session.document && session.document.content !== session.savedContent,
-  );
+  if (!session.document) return false;
+  const { content } = session.document;
+  return content.length !== session.savedContent.length || readContent(content) !== session.savedContent;
+}
+
+export function countWords(content: string): number {
+  const words = /[\p{Script=Latin}\p{N}_'-]+/gu;
+  const characters = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+  let total = 0;
+  while (words.test(content)) total++;
+  while (characters.test(content)) total++;
+  return total;
 }
 
 export function getDocumentStats(content: string): {
   words: number;
   lines: number;
 } {
-  const trimmed = content.trim();
-  const latinWords =
-    trimmed.match(/[\p{Script=Latin}\p{N}_'-]+/gu)?.length ?? 0;
-  const cjkCharacters = trimmed.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length ?? 0;
-
   return {
-    words: latinWords + cjkCharacters,
+    words: countWords(content),
     lines: content.length === 0 ? 0 : content.split(/\r\n|\r|\n/).length,
   };
 }

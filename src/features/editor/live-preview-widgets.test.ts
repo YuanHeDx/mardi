@@ -21,6 +21,20 @@ describe("authorized image widget lifecycle", () => {
     expect(documentGateway.readLocalImage).toHaveBeenCalledTimes(2);
   });
 
+  it("evicts older encoded payloads before the entry-count cap is hit", async () => {
+    const large = "a".repeat(17 * 1024 * 1024);
+    vi.mocked(documentGateway.readLocalImage).mockResolvedValue(large);
+    const context = { generation: 106, documentPath: "/notes/images.md", workspaceRoot: "/notes" };
+    const first = imageRequest(context, "first.png");
+    await first;
+    const second = imageRequest(context, "second.png");
+    await second;
+    expect(imageRequest(context, "second.png")).toBe(second);
+    expect(imageRequest(context, "first.png")).not.toBe(first);
+    await imageRequest(context, "first.png");
+    expect(documentGateway.readLocalImage).toHaveBeenCalledTimes(3);
+  });
+
   it("does not mutate a removed widget when the previous document's image resolves", async () => {
     let resolve!: (value: string) => void;
     vi.mocked(documentGateway.readLocalImage).mockReturnValue(new Promise<string>((yes) => { resolve = yes; }));

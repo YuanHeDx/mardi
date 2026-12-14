@@ -139,7 +139,7 @@ fn take_pending_open_files(state: tauri::State<PendingOpenFiles>) -> Vec<String>
     std::mem::take(&mut *paths)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn read_document(path: String) -> Result<DocumentPayload, String> {
     let file_path = PathBuf::from(path);
     require_markdown_file(&file_path)?;
@@ -269,7 +269,7 @@ fn locate_document_in_directory(
     Ok(None)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn locate_document(
     app: tauri::AppHandle,
     current_path: String,
@@ -312,7 +312,7 @@ fn locate_document(
     document_location_for_existing_path(Path::new(&current_path))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn write_document(path: String, content: String) -> Result<(), String> {
     let file_path = PathBuf::from(path);
     require_markdown_file(&file_path)?;
@@ -447,7 +447,7 @@ fn forget_project_root(app: tauri::AppHandle, root_path: String) -> Result<(), S
     project_repository::forget(&app, &root_path)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_workspace(app: tauri::AppHandle, root_path: String) -> Result<WorkspaceSnapshot, String> {
     let root = PathBuf::from(root_path)
         .canonicalize()
@@ -689,7 +689,7 @@ fn image_mime_type(path: &Path) -> Option<&'static str> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn read_local_image(
     document_path: String,
     source: String,

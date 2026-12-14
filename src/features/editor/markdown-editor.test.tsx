@@ -1,12 +1,15 @@
 import { undo } from "@codemirror/commands";
 import { EditorSelection } from "@codemirror/state";
+import { findNext, openSearchPanel, SearchQuery, setSearchQuery } from "@codemirror/search";
 import { EditorView } from "@codemirror/view";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readContent, type DocumentContent } from "../../core/document";
 import type { MarkdownEditorController } from "./editor-controller";
 import { MarkdownEditor } from "./markdown-editor";
 import { livePreviewField } from "./live-preview";
+import { selectionAnchor } from "./text-selection";
 import { TableWidget } from "./live-preview-widgets";
 
 let root: Root;
@@ -15,7 +18,7 @@ let controller: MarkdownEditorController | null;
 const change = vi.fn();
 const composition = vi.fn();
 function render(value = "# hello\n\nbody", generation = 1, revision = 0, path = "/notes/a.md") {
-  flushSync(() => root.render(<MarkdownEditor value={value} loadGeneration={generation} externalRevision={revision} documentPath={path} workspaceRoot="/notes" onChange={change} onCompositionChange={composition} onController={(value) => { controller = value; }} />));
+  flushSync(() => root.render(<MarkdownEditor value={value} loadGeneration={generation} externalRevision={revision} documentPath={path} workspaceRoot="/notes" onChange={(content: DocumentContent, generation) => change(readContent(content), generation)} onCompositionChange={composition} onController={(value) => { controller = value; }} />));
   return EditorView.findFromDOM(host.querySelector<HTMLElement>(".cm-editor")!)!;
 }
 
@@ -65,9 +68,8 @@ describe("single EditorView lifecycle", () => {
     render("# refreshed", 1, 1);
     expect(view.hasFocus).toBe(true);
     expect(view.state.field(livePreviewField).focused).toBe(true);
-    const hidden: number[] = [];
-    view.state.field(livePreviewField).decorations.between(0, 2, (from, to) => { if (from === 0 && to === 2) hidden.push(from); });
-    expect(hidden).toHaveLength(0);
+    expect(host.querySelector(".cm-heading")?.textContent).toBe("# refreshed");
+    expect(host.querySelector(".cm-heading-prefix")?.textContent).toBe("# ");
   });
   it("preserves CRLF when publishing a single edit", () => {
     const view = render("one\r\ntwo\r\n");
@@ -94,6 +96,100 @@ describe("single EditorView lifecycle", () => {
     expect(getComputedStyle(host.querySelector(".cm-heading .cm-preview-link")!).textDecoration).toBe("underline");
     expect(host.querySelectorAll(".cm-task-checkbox")).toHaveLength(1);
     expect(host.querySelectorAll(".cm-list-bullet")).toHaveLength(1);
+  });
+
+  it("aligns indented ATX headings, including a selection that starts inside a prefix", () => {
+    const doc = "  ### 早晨\n### 傍晚\n   ### 夜晚 ###\n> ### 引用\n- ### 列表";
+    const view = render(doc);
+    const text = () => Array.from(view.contentDOM.querySelectorAll(".cm-heading-3"), (line) => line.textContent);
+    expect(text().slice(0, 3)).toEqual(["早晨", "傍晚", "夜晚 "]);
+    view.dispatch({ selection: { anchor: 3, head: doc.length } });
+    const prefixes = Array.from(view.contentDOM.querySelectorAll<HTMLElement>(".cm-heading-prefix"));
+    expect(prefixes.map((prefix) => prefix.textContent)).toEqual(["  ### ", "### ", "   ### ", "### ", "### "]);
+    expect(prefixes.map((prefix) => prefix.style.getPropertyValue("--prefix-indent"))).toEqual(["-6ch", "-4ch", "-7ch", "", ""]);
+    expect(prefixes.every((prefix) => getComputedStyle(prefix).fontSize === "14px")).toBe(true);
+    expect(view.state.sliceDoc()).toBe(doc);
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  it("hangs the prefix just once while searching for individual hash marks", () => {
+    const view = render("  ### 早晨");
+    openSearchPanel(view);
+    view.dispatch({ effects: setSearchQuery.of(new SearchQuery({ search: "#" })) });
+    expect(findNext(view)).toBe(true);
+    expect(view.contentDOM.querySelectorAll(".cm-heading-prefix")).toHaveLength(1);
+    expect(view.contentDOM.querySelector(".cm-heading-prefix")?.textContent).toBe("  ### ");
+  });
+
+  it.each(["|   | bb | cc |", "| a |   | bb |", "a || bb"])(
+    "preserves click targets after empty table cells in %s", (row) => {
+      const source = "| a | b | c |\n| - | - | - |\n" + row;
+      const view = render(source);
+      const cell = Array.from(host.querySelectorAll("td")).find((item) => item.textContent === "bb")!;
+      cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, detail: 1, cancelable: true }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      expect(view.state.selection.main.head).toBe(source.indexOf("bb"));
+    },
+  );
+
+  it("highlights only selected text across lines and preserves reversed CRLF selections", () => {
+    const doc = "开头\r\n\r\n  ### 春天\r\n- 散步\r\n结尾";
+    const view = render(doc);
+    const to = view.state.doc.line(5).from + 1;
+    view.dispatch({ selection: { anchor: to, head: 1 } });
+    const selected = () => Array.from(view.contentDOM.querySelectorAll(".cm-selected-text"), (span) => span.textContent).join("");
+    expect(selected()).toBe("头  ### 春天- 散步结");
+    expect(view.contentDOM.querySelectorAll(".cm-selected-empty")).toHaveLength(1);
+    expect(view.contentDOM.querySelector(".cm-selected-break")).toBeNull();
+    expect(host.querySelector(".cm-selectionBackground")).toBeNull();
+    expect(view.state.sliceDoc(1, to)).toBe("头\r\n\r\n  ### 春天\r\n- 散步\r\n结");
+    view.dispatch({ selection: { anchor: 2, head: 4 } });
+    expect(view.contentDOM.querySelectorAll(".cm-selected-break")).toHaveLength(1);
+    expect(view.contentDOM.querySelectorAll(".cm-selected-empty")).toHaveLength(1);
+    expect(selectionAnchor(view)).toBeNull();
+    view.dispatch({ selection: { anchor: 2 } });
+    expect(selected()).toBe("");
+    expect(view.contentDOM.querySelector(".cm-selected-break, .cm-selected-empty")).toBeNull();
+    expect(view.state.sliceDoc()).toBe(doc);
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  it("positions selection actions over the first nonblank visual row", () => {
+    const view = render("\r\n  春天的海边\r\n下一行");
+    view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+    vi.spyOn(view.scrollDOM, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 500));
+    vi.spyOn(view, "moveToLineBoundary").mockReturnValue(EditorSelection.cursor(6));
+    const coords = vi.spyOn(view, "coordsAtPos").mockImplementation((pos) => new DOMRect(pos * 20, 100, 0, 20));
+    expect(selectionAnchor(view)).toEqual({ x: 90, top: 100, bottom: 120 });
+    expect(coords.mock.calls).toEqual([[3, 1], [6, -1]]);
+  });
+
+  it.each([false, true])("keeps a continuous pointer selection through heading and list redraws (reverse=%s)", async (reverse) => {
+    const doc = "开始\n\n  ### 早晨\n- 散步\n\n### 傍晚\n- 回家";
+    const view = render(doc);
+    view.focus();
+    await vi.waitFor(() => expect(view.state.field(livePreviewField).focused).toBe(true));
+    // jsdom has no layout. Stub just the hit test so CodeMirror handles
+    // down, intermediate moves, redraws, and release with its own gesture.
+    vi.spyOn(view, "posAndSideAtCoords").mockImplementation(({ x }) => ({ pos: x - 100, assoc: 1 }));
+    const positions = [3, doc.indexOf("早晨"), doc.indexOf("傍晚"), doc.length];
+    if (reverse) positions.reverse();
+    const mouse = (type: string, pos: number) => new MouseEvent(type, {
+      button: 0, buttons: type === "mouseup" ? 0 : 1, detail: 1,
+      clientX: pos + 100, clientY: 150, bubbles: true, cancelable: true,
+    });
+    view.contentDOM.dispatchEvent(mouse("mousedown", positions[0]));
+    for (const pos of positions.slice(1)) {
+      document.dispatchEvent(mouse("mousemove", pos));
+      expect(view.state.selection.main.anchor).toBe(positions[0]);
+      expect(view.state.selection.main.head).toBe(pos);
+    }
+    document.dispatchEvent(mouse("mouseup", positions[3]));
+    const { from, to } = view.state.selection.main;
+    expect(view.state.sliceDoc(from, to)).toBe(doc.slice(3));
+    expect(view.contentDOM.querySelectorAll(".cm-heading-prefix")).toHaveLength(2);
+    expect(view.contentDOM.querySelectorAll(".cm-selected-text").length).toBeGreaterThan(2);
+    expect(change).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -133,7 +229,7 @@ describe("single EditorView lifecycle", () => {
     view.focus();
     await vi.waitFor(() => expect(view.state.field(livePreviewField).focused).toBe(true));
     const cell = host.querySelector<HTMLElement>("td")!;
-    const position = Number(cell.dataset.mardiTableSource);
+    const position = doc.indexOf("c | d");
     const listen = vi.spyOn(document, "addEventListener");
     const unlisten = vi.spyOn(document, "removeEventListener");
     const move = vi.spyOn(view, "posAtCoords").mockImplementation(() => view.state.doc.length);
@@ -153,12 +249,25 @@ describe("single EditorView lifecycle", () => {
     expect(change).not.toHaveBeenCalled();
   });
 
+  it("retains folded table DOM while edits above move the click target", async () => {
+    const view = render("before\n\n| a | b |\n| - | - |\n| c | d |\n\nafter");
+    view.focus();
+    await vi.waitFor(() => expect(view.state.field(livePreviewField).focused).toBe(true));
+    const cell = host.querySelectorAll("td")[1];
+    expect(cell.textContent).toBe("d");
+    view.dispatch({ changes: { from: 3, insert: "变化" } });
+    expect(host.querySelectorAll("td")[1]).toBe(cell);
+    cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, detail: 1, cancelable: true }));
+    expect(view.state.selection.main.head).toBe(view.state.sliceDoc().indexOf("d |"));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  });
+
   it("maps a table drag's source anchor through document changes", async () => {
     const view = render("before\n\n| a | b |\n| - | - |\n| c | d |\n\nafter");
     view.focus();
     await vi.waitFor(() => expect(view.state.field(livePreviewField).focused).toBe(true));
     const cell = host.querySelector<HTMLElement>("td")!;
-    const position = Number(cell.dataset.mardiTableSource);
+    const position = view.state.sliceDoc().indexOf("c | d");
     vi.spyOn(view, "posAtCoords").mockImplementation(() => view.state.doc.length);
     flushSync(() => cell.dispatchEvent(new MouseEvent("mousedown", { button: 0, buttons: 1, detail: 1, clientX: 100, clientY: 100, bubbles: true, cancelable: true })));
     flushSync(() => view.dispatch({ changes: { from: 0, insert: "prefix" } }));
@@ -175,6 +284,7 @@ describe("single EditorView lifecycle", () => {
     view.contentDOM.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "中文" }));
     // Simulate the native DOM observer's final transaction after the event.
     flushSync(() => view.dispatch({ changes: { from: 5, insert: "中文" } }));
+    expect(change).not.toHaveBeenCalled();
     expect(composition).not.toHaveBeenLastCalledWith(false, 1);
     expect(await finish).toBe(true);
     expect(change).toHaveBeenLastCalledWith("hello中文", 1);

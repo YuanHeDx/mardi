@@ -1,4 +1,3 @@
-import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
 import css from "highlight.js/lib/languages/css";
@@ -7,12 +6,7 @@ import json from "highlight.js/lib/languages/json";
 import markdownLanguage from "highlight.js/lib/languages/markdown";
 import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
-import MarkdownIt from "markdown-it";
-import type {
-  MarkdownIt as MarkdownItInstance,
-  RendererRule,
-} from "markdown-it";
-import taskLists from "markdown-it-task-lists";
+import { MarkdownHtml } from "./markdown-html";
 import type {
   MarkdownRenderer,
   RenderedMarkdown,
@@ -29,14 +23,6 @@ for (const [name, language] of Object.entries({
   xml,
 })) {
   hljs.registerLanguage(name, language);
-}
-
-function isLocalImage(source: string): boolean {
-  return !/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(source);
-}
-
-interface MarkdownEnvironment {
-  localImageSources: Set<string>;
 }
 
 function wrapSelectableText(html: string): string {
@@ -61,73 +47,13 @@ function wrapSelectableText(html: string): string {
 }
 
 export class SafeMarkdownRenderer implements MarkdownRenderer {
-  private readonly parser: MarkdownItInstance;
-
-  constructor() {
-    const markdownUtils = new MarkdownIt().utils;
-    this.parser = new MarkdownIt({
-      breaks: false,
-      html: false,
-      linkify: true,
-      typographer: true,
-      highlight(code, language) {
-        if (language && hljs.getLanguage(language)) {
-          return hljs.highlight(code, { language }).value;
-        }
-        return markdownUtils.escapeHtml(code);
-      },
-    }).use(taskLists, { enabled: true, label: true, labelAfter: true });
-
-    const originalImageRule: RendererRule =
-      this.parser.renderer.rules.image ??
-      ((tokens, index, options, _environment, renderer) =>
-        renderer.renderToken(tokens, index, options));
-
-    this.parser.renderer.rules.image = (
-      tokens,
-      index,
-      options,
-      environment,
-      renderer,
-    ) => {
-      const token = tokens[index];
-      const rawImageSource = token.attrGet("src");
-      const imageSource =
-        typeof rawImageSource === "string" ? rawImageSource : "";
-
-      if (isLocalImage(imageSource)) {
-        const markdownEnvironment = environment as unknown as
-          | MarkdownEnvironment
-          | undefined;
-        markdownEnvironment?.localImageSources.add(imageSource);
-        token.attrSet("data-local-image", imageSource);
-        token.attrSet(
-          "src",
-          "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=",
-        );
-      }
-
-      token.attrSet("loading", "lazy");
-      return originalImageRule(
-        tokens,
-        index,
-        options,
-        environment,
-        renderer,
-      );
-    };
-  }
+  private readonly parser = new MarkdownHtml((code, language) =>
+    language && hljs.getLanguage(language) ? hljs.highlight(code, { language }).value : "",
+  );
 
   render(source: string): RenderedMarkdown {
-    const localImageSources = new Set<string>();
-
-    const rendered = this.parser.render(source, { localImageSources });
-    const sanitized = DOMPurify.sanitize(rendered, {
-      ADD_ATTR: ["data-local-image", "target", "rel"],
-    });
-    const html = wrapSelectableText(sanitized);
-
-    return { html, localImageSources: [...localImageSources] };
+    const { html, localImageSources } = this.parser.render(source);
+    return { html: wrapSelectableText(html), localImageSources };
   }
 }
 

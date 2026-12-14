@@ -1,22 +1,41 @@
-import { defaultHighlightStyle, HighlightStyle } from "@codemirror/language";
+import { HighlightStyle } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import { EditorView } from "@codemirror/view";
 
-export const mardiHighlightStyle = HighlightStyle.define(defaultHighlightStyle.specs.map((style) =>
-  style.tag === tags.heading ? { ...style, fontWeight: "inherit", textDecoration: "none" } : style,
-));
+export const mardiHighlightStyle = HighlightStyle.define([
+  { tag: tags.meta, color: "var(--text-secondary)" },
+  { tag: tags.keyword, color: "var(--syntax-keyword)" },
+  { tag: [tags.atom, tags.bool, tags.number, tags.labelName], color: "var(--syntax-literal)" },
+  { tag: [tags.string, tags.deleted, tags.regexp, tags.escape], color: "var(--syntax-string)" },
+  { tag: [tags.typeName, tags.namespace, tags.className, tags.inserted], color: "var(--syntax-type)" },
+  { tag: [tags.definition(tags.variableName), tags.definition(tags.propertyName)], color: "var(--accent)" },
+  { tag: [tags.comment, tags.contentSeparator], color: "var(--text-muted)" },
+  { tag: tags.invalid, color: "var(--error-text)" },
+]);
 
 export const mardiEditorTheme = EditorView.theme({
   "&": { height: "100%", backgroundColor: "var(--document-background)", color: "var(--text-primary)", fontSize: "16px" },
-  ".cm-scroller": { overflow: "auto", fontFamily: "var(--document-font)", lineHeight: "1.78" },
-  ".cm-content": { padding: "72px max(24px, calc((100% - 760px) / 2)) 104px", minHeight: "100%", caretColor: "var(--accent)", overflowWrap: "anywhere" },
+  ".cm-scroller": { overflow: "auto", overscrollBehavior: "contain", fontFamily: "var(--document-font)", lineHeight: "1.78" },
+  ".cm-content": { padding: "clamp(36px, 7vh, 72px) max(28px, calc((100% - 760px) / 2)) max(112px, 24vh)", minHeight: "100%", caretColor: "var(--accent)", overflowWrap: "anywhere" },
   ".cm-line": { padding: "0", minHeight: "1.78em" },
   ".cm-gutters": { display: "none" },
-  ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "var(--selection) !important" },
+  ".cm-content::selection, .cm-content ::selection": { backgroundColor: "transparent" },
+  ".cm-selected-text": { backgroundColor: "var(--selection)", borderRadius: "2px" },
+  ".cm-selected-empty::before, .cm-selected-break::after": {
+    content: '""', position: "absolute", width: "5px", height: "1.2em", marginTop: ".29em",
+    backgroundColor: "var(--selection)", borderRadius: "2px", pointerEvents: "none",
+  },
   "&.cm-focused": { outline: "none" },
-  "&.cm-focused::after": { content: '""', position: "absolute", inset: "0", pointerEvents: "none", boxShadow: "inset 2px 0 0 color-mix(in srgb, var(--accent) 35%, transparent)" },
+  ".cm-dropCursor": { borderLeft: "2px solid var(--accent)", marginLeft: "-1px" },
+  ".cm-panels": { background: "var(--window-background)", color: "var(--text-secondary)", font: "12px var(--ui-font)" },
+  ".cm-panels.cm-panels-bottom": { borderTop: "1px solid var(--border-subtle)" },
+  ".cm-panel.cm-search": { padding: "7px 32px 7px 12px", font: "12px var(--ui-font)" },
+  ".cm-panel.cm-search label, .cm-panel.cm-search input, .cm-panel.cm-search button": { font: "inherit", verticalAlign: "middle" },
+  ".cm-search .cm-textfield, .cm-search .cm-button": { border: "1px solid var(--border)", borderRadius: "5px", color: "var(--text-primary)", background: "var(--document-background)", padding: "4px 8px" },
+  ".cm-panel.cm-search button[name=close]": { color: "var(--text-secondary)", top: "6px", right: "6px", width: "24px", height: "24px", fontSize: "16px" },
   ".cm-placeholder": { color: "var(--text-faint)" },
   ".cm-heading": { fontWeight: "600", letterSpacing: "-0.025em", lineHeight: "1.35", paddingTop: "10px", paddingBottom: "10px" },
+  ".cm-heading-prefix": { fontFamily: "var(--mono-font)", fontSize: "14px", letterSpacing: "normal" },
   ".cm-heading-1": { fontSize: "34px", fontWeight: "650" },
   ".cm-heading-2": { fontSize: "24px", borderBottom: "1px solid var(--border-subtle)" },
   ".cm-heading-3": { fontSize: "20px" },
@@ -29,8 +48,10 @@ export const mardiEditorTheme = EditorView.theme({
   ".cm-inline-code": { fontFamily: "var(--mono-font)", fontSize: ".88em", borderRadius: "3px", backgroundColor: "var(--code-background)", color: "var(--text-secondary)", padding: "2px 0" },
   ".cm-code-line": { fontFamily: "var(--mono-font)", fontSize: "14px", backgroundColor: "var(--code-background)", paddingLeft: "16px", paddingRight: "16px", lineHeight: "1.75" },
   ".cm-code-fence": { color: "var(--text-faint)", minHeight: "1.75em" },
+  ".cm-code-start": { borderRadius: "7px 7px 0 0" },
+  ".cm-code-end": { borderRadius: "0 0 7px 7px" },
   ".cm-code-fence-quiet": { color: "transparent" },
-  ".cm-code-fence-quiet .cm-markdown-marker": { color: "transparent" },
+  ".cm-code-fence-quiet .cm-markdown-marker, .cm-code-fence-quiet .cm-markdown-marker *": { color: "transparent" },
   ".cm-table-source": { fontFamily: "var(--mono-font)", fontSize: "14px", backgroundColor: "var(--code-background)", lineHeight: "1.75" },
   ".cm-quote-line": { borderLeft: "3px solid var(--quote-border)", paddingLeft: "17px", color: "var(--text-muted)" },
   ".cm-list-line": { paddingLeft: "4px" },
@@ -50,5 +71,4 @@ export const mardiEditorTheme = EditorView.theme({
   ".cm-preview-image.is-loading img, .cm-preview-image.is-error img": { display: "none" },
   ".cm-preview-image.is-error .cm-image-label": { display: "block", color: "var(--text-muted)", fontSize: "13px" },
   ".cm-image-status": { color: "var(--text-faint)", fontSize: "12px" },
-  "@media (max-width: 860px)": { ".cm-content": { paddingTop: "52px" } },
 });
