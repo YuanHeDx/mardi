@@ -10,7 +10,10 @@ import {
   documentReducer,
   initialDocumentSession,
   isDocumentDirty,
+  readContent,
   type DocumentAction,
+  type DocumentContent,
+  type DocumentSession,
   type DocumentSnapshot,
 } from "../../core/document";
 import { documentGateway } from "../../infrastructure/tauri/document-gateway";
@@ -101,10 +104,7 @@ export function useDocumentSession(initialDocument?: DocumentSnapshot) {
         while (true) {
           const current = sessionRef.current;
           if (current.loadGeneration !== requestedGeneration || composingRef.current) return false;
-          if (
-            !current.document ||
-            current.document.content === current.savedContent
-          ) {
+          if (!current.document || !isDocumentDirty(current)) {
             return true;
           }
 
@@ -116,7 +116,8 @@ export function useDocumentSession(initialDocument?: DocumentSnapshot) {
           // A new composition can start while an earlier write is in flight.
           // The existing snapshot may finish, but marked text must not be written.
           if (composingRef.current) return false;
-          const { path, content } = current.document;
+          const { path } = current.document;
+          const content = readContent(current.document.content);
           const generation = current.loadGeneration;
           transition({ type: "saveStarted", generation });
           try {
@@ -193,14 +194,24 @@ export function useDocumentSession(initialDocument?: DocumentSnapshot) {
     return true;
   }, [prepareToLeave, transition]);
 
-  const discardDocument = useCallback(() => {
+  const discardDocument = useCallback((confirmed: DocumentSession) => {
+    const current = sessionRef.current;
+    if (current.loadGeneration !== confirmed.loadGeneration ||
+        current.document?.path !== confirmed.document?.path) return;
+    if (current.document?.content !== confirmed.document?.content || composingRef.current) {
+      transition({ type: "missing", message: MISSING_DOCUMENT_MESSAGE });
+      return;
+    }
     ++openOperationRef.current;
     composingRef.current = false;
     setIsComposing(false);
     transition({ type: "cleared" });
   }, [transition]);
 
-  const relocateDocument = useCallback((path: string, name: string) => {
+  const relocateDocument = useCallback((previous: string, generation: number, path: string, name: string) => {
+    const current = sessionRef.current;
+    if (current.loadGeneration !== generation || current.document?.path !== previous) return;
+    ++locationCheckRef.current;
     transition({ type: "relocated", path, name });
   }, [transition]);
 
@@ -216,10 +227,14 @@ export function useDocumentSession(initialDocument?: DocumentSnapshot) {
       return false;
     }
 
+    // A newer filesystem event supersedes both the location lookup and
+    // the read it started, even for two consecutive edits to the same file.
+    const check = ++locationCheckRef.current;
     try {
       const document = await documentGateway.readDocument(path);
       const latest = sessionRef.current;
       if (
+        check !== locationCheckRef.current ||
         !latest.document ||
         latest.document.path !== path ||
         dirtyRef.current ||
@@ -231,12 +246,13 @@ export function useDocumentSession(initialDocument?: DocumentSnapshot) {
       ) {
         return false;
       }
-      if (latest.document.content !== document.content) {
+      if (latest.savedContent !== document.content) {
         transition({ type: "refreshed", document });
       }
       return true;
     } catch (error) {
-      if (sessionRef.current.loadGeneration !== current.loadGeneration || sessionRef.current.document?.path !== path) return false;
+      if (check !== locationCheckRef.current || sessionRef.current.loadGeneration !== current.loadGeneration ||
+          sessionRef.current.document?.path !== path) return false;
       transition({ type: "failed", message: messageFromError(error) });
       return false;
     }
@@ -301,11 +317,18 @@ export function useDocumentSession(initialDocument?: DocumentSnapshot) {
     [refreshFromDisk, transition],
   );
 
-  const setContent = useCallback((content: string, generation: number) => {
+  const setContent = useCallback((content: DocumentContent, generation: number) => {
     const current = sessionRef.current;
     if (!current.document || current.loadGeneration !== generation) return;
     transition({ type: "contentChanged", content });
   }, [transition]);
+
+  const confirmDiscardChanges = useCallback(async (path: string, generation: number) => {
+    if (!(await finishComposition())) return null;
+    const current = sessionRef.current;
+    if (current.loadGeneration !== generation || current.document?.path !== path) return null;
+    return canDiscardChanges() ? current : null;
+  }, [canDiscardChanges, finishComposition]);
 
   useEffect(() => {
     if (
@@ -377,7 +400,7 @@ export function useDocumentSession(initialDocument?: DocumentSnapshot) {
     relocateDocument,
     refreshFromDisk,
     reconcileDocumentLocation,
-    confirmDiscardChanges: async () => (await finishComposition()) && canDiscardChanges(),
+    confirmDiscardChanges,
     save,
     setContent,
     setComposing,

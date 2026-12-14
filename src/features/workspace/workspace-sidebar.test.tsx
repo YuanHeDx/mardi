@@ -246,6 +246,52 @@ describe("WorkspaceSidebar", () => {
     root.unmount();
   });
 
+  it.each(["/notes", "/notes/assets", "/notes/assets/项目"])(
+    "lets the user collapse and reopen %s in search without changing saved expansion",
+    (folder) => {
+      const file = "/notes/assets/项目/你好.md";
+      const onToggleRoot = vi.fn();
+      const onTogglePath = vi.fn();
+      const { host, root } = renderSidebar({
+        roots: [{
+          ...workspace, isExpanded: false, collapsedPaths: ["/notes/assets"],
+          entries: [{ path: "/notes/assets", name: "assets", kind: "directory", children: [
+            { path: "/notes/assets/项目", name: "项目", kind: "directory", children: [
+              { path: file, name: "你好.md", kind: "markdown", children: [] },
+            ] },
+          ] }],
+        }],
+        onToggleRoot, onTogglePath,
+      });
+      const input = host.querySelector<HTMLInputElement>('[aria-label="筛选文件树"]')!;
+      const filter = (text: string) => flushSync(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const row = (path: string) => host.querySelector<HTMLButtonElement>(`[title="${path}"]`);
+      const toggle = () => flushSync(() => row(folder)!.querySelector("svg")!
+        .dispatchEvent(new MouseEvent("click", { bubbles: true })));
+
+      filter("你");
+      expect(row(file)).not.toBeNull();
+      toggle();
+      expect(row(folder)?.getAttribute("aria-expanded")).toBe("false");
+      expect(row(file)).toBeNull();
+      expect(host.textContent).not.toContain("没有匹配");
+      toggle();
+      expect(row(file)).not.toBeNull();
+      toggle();
+      filter("你好");
+      expect(row(file)).not.toBeNull();
+      expect(onToggleRoot).not.toHaveBeenCalled();
+      expect(onTogglePath).not.toHaveBeenCalled();
+      flushSync(() => host.querySelector<HTMLButtonElement>('[aria-label="清除筛选"]')!.click());
+      expect(row("/notes")?.getAttribute("aria-expanded")).toBe("false");
+      expect(row(file)).toBeNull();
+      root.unmount();
+    },
+  );
+
   it("exposes a manual refresh action", () => {
     const { host, onRefreshFiles, root } = renderSidebar();
 

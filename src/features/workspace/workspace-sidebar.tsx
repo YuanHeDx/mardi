@@ -4,6 +4,7 @@ import {
   Copy,
   FileImage,
   FilePlus2,
+  FileSearch,
   FileText,
   Film,
   Folder,
@@ -15,7 +16,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
   filterWorkspaceEntries,
   fileNameParts,
@@ -200,7 +201,6 @@ interface TreeEntryProps {
   ) => void;
   onToggle: (rootPath: string, path: string) => void;
   onSelectEntry: (entry: WorkspaceEntry, rootPath: string) => void;
-  forceExpanded: boolean;
 }
 
 function TreeEntry({
@@ -218,9 +218,8 @@ function TreeEntry({
   onOpenContextMenu,
   onToggle,
   onSelectEntry,
-  forceExpanded,
 }: TreeEntryProps) {
-  const isCollapsed = !forceExpanded && collapsedPaths.has(entry.path);
+  const isCollapsed = collapsedPaths.has(entry.path);
   const indentation = 14 + level * 16;
   const createState =
     editing?.mode === "create" && editing.parentPath === entry.path
@@ -311,7 +310,6 @@ function TreeEntry({
                 collapsedPaths={collapsedPaths}
                 editing={editing}
                 entry={child}
-                forceExpanded={forceExpanded}
                 key={child.path}
                 level={level + 1}
                 onStartCreateFile={onStartCreateFile}
@@ -371,7 +369,8 @@ interface RootEntryProps {
   onSelectEntry: (entry: WorkspaceEntry, rootPath: string) => void;
   onTogglePath: (rootPath: string, path: string) => void;
   onToggleRoot: (workspace: RootWorkspace) => void;
-  filterQuery: string;
+  visibleEntries: WorkspaceEntry[];
+  searchCollapsed?: Set<string>;
 }
 
 function RootEntry({
@@ -389,18 +388,13 @@ function RootEntry({
   onSelectEntry,
   onTogglePath,
   onToggleRoot,
-  filterQuery,
+  visibleEntries,
+  searchCollapsed,
 }: RootEntryProps) {
   const { root } = workspace;
-  const isFiltering = Boolean(filterQuery.trim());
-  const isExpanded = workspace.isExpanded || isFiltering;
-  const collapsedPaths = new Set(
-    isFiltering ? [] : workspace.collapsedPaths,
-  );
-  const visibleEntries = filterWorkspaceEntries(
-    workspace.entries ?? [],
-    filterQuery,
-  );
+  const isFiltering = searchCollapsed !== undefined;
+  const isExpanded = isFiltering ? !searchCollapsed.has(root.rootPath) : workspace.isExpanded;
+  const collapsedPaths = searchCollapsed ?? new Set(workspace.collapsedPaths);
   const createState =
     editing?.mode === "create" && editing.parentPath === root.rootPath
       ? editing
@@ -482,7 +476,6 @@ function RootEntry({
                   collapsedPaths={collapsedPaths}
                   editing={editing}
                   entry={entry}
-                  forceExpanded={isFiltering}
                   key={entry.path}
                   level={0}
                   onStartCreateFile={onStartCreateFile}
@@ -539,6 +532,7 @@ export function WorkspaceSidebar({
 }: WorkspaceSidebarProps) {
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [filterQuery, setFilterQuery] = useState("");
+  const [searchCollapsed, setSearchCollapsed] = useState(new Map<string, Set<string>>());
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [contextMenu, setContextMenu] = useState<
     | {
@@ -549,15 +543,31 @@ export function WorkspaceSidebar({
       }
     | null
   >(null);
-  const isFiltering = Boolean(filterQuery.trim());
-  const hasFilterMatches = roots.some(
-    (workspace) =>
-      filterWorkspaceEntries(workspace.entries ?? [], filterQuery).length > 0,
-  );
+  const query = filterQuery.trim().toLocaleLowerCase();
+  const isFiltering = Boolean(query);
+  const visibleRoots = useMemo(() => roots.map((workspace) => ({
+    workspace,
+    entries: filterWorkspaceEntries(workspace.entries ?? [], query),
+  })), [roots, query]);
+  const hasFilterMatches = visibleRoots.some(({ entries }) => entries.length > 0);
   const isFilterLoading = roots.some((workspace) => workspace.isLoading);
   const hasFilterError = roots.some((workspace) => workspace.error);
 
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
+
+  // Search starts with all matches visible. Its disclosure state belongs to
+  // this query and this root, never to the saved folder tree.
+  const changeFilter = (value: string) => {
+    if (value.trim().toLocaleLowerCase() !== query) setSearchCollapsed(new Map());
+    setFilterQuery(value);
+  };
+  const toggleSearchPath = (rootPath: string, path: string) => {
+    setSearchCollapsed((current) => {
+      const paths = new Set(current.get(rootPath));
+      if (!paths.delete(path)) paths.add(path);
+      return new Map(current).set(rootPath, paths);
+    });
+  };
 
   const refreshFiles = useCallback(async () => {
     if (isRefreshing) return;
@@ -597,7 +607,7 @@ export function WorkspaceSidebar({
     parentPath: string,
     kind: "markdown" | "directory",
   ) => {
-    setFilterQuery("");
+    changeFilter("");
     const workspace = roots.find((item) => item.root.rootPath === rootPath);
     if (workspace && !workspace.isExpanded) onToggleRoot(workspace);
     for (const path of workspace?.collapsedPaths ?? []) {
@@ -639,16 +649,16 @@ export function WorkspaceSidebar({
           aria-label="打开文件"
           className="icon-button"
           onClick={onOpenFile}
-          title="打开 Markdown、图片或视频"
+          title="通过路径或访达打开文件 (⇧⌘P)"
           type="button"
         >
-          <FilePlus2 />
+          <FileSearch />
         </button>
         <button
           aria-label="打开文件夹"
           className="icon-button"
           onClick={onOpenFolder}
-          title="打开文件夹"
+          title="打开文件夹 (⇧⌘O)"
           type="button"
         >
           <FolderOpen />
@@ -679,7 +689,7 @@ export function WorkspaceSidebar({
                     if (!filterQuery.trim() && nextQuery.trim() && canManageFiles) {
                       void refreshFiles();
                     }
-                    setFilterQuery(nextQuery);
+                    changeFilter(nextQuery);
                   }}
                   placeholder="筛选文件名"
                   type="search"
@@ -688,7 +698,7 @@ export function WorkspaceSidebar({
                 {filterQuery ? (
                   <button
                     aria-label="清除筛选"
-                    onClick={() => setFilterQuery("")}
+                    onClick={() => changeFilter("")}
                     title="清除筛选"
                     type="button"
                   >
@@ -701,13 +711,14 @@ export function WorkspaceSidebar({
             {roots.length > 0 ? (
               <nav className="workspace-tree" aria-label="已打开的根目录">
                 <ul className="root-list">
-                  {roots.map((workspace) => (
+                  {visibleRoots.map(({ workspace, entries }) => (
                     <RootEntry
                       activePath={activePath}
                       editing={
                         editing?.rootPath === workspace.root.rootPath ? editing : null
                       }
-                      filterQuery={filterQuery}
+                      visibleEntries={entries}
+                      searchCollapsed={isFiltering ? searchCollapsed.get(workspace.root.rootPath) ?? new Set() : undefined}
                       key={workspace.root.rootPath}
                       onStartCreateFile={
                         canManageFiles
@@ -725,8 +736,10 @@ export function WorkspaceSidebar({
                       onRenameFile={submitRename}
                       onRetryRoot={onRetryRoot}
                       onSelectEntry={onSelectEntry}
-                      onTogglePath={onTogglePath}
-                      onToggleRoot={onToggleRoot}
+                      onTogglePath={isFiltering ? toggleSearchPath : onTogglePath}
+                      onToggleRoot={isFiltering
+                        ? ({ root }) => toggleSearchPath(root.rootPath, root.rootPath)
+                        : onToggleRoot}
                       workspace={workspace}
                     />
                   ))}

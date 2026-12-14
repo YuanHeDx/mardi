@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { X } from "lucide-react";
@@ -20,9 +20,9 @@ import { isTauriRuntime } from "./infrastructure/tauri/runtime";
 import {
   browserDemoDocument,
   browserDemoRoots,
-  welcomeMarkdown,
 } from "./services/demo-content";
-import { MarkdownPreview } from "./ui/markdown-preview";
+import { Welcome } from "./ui/welcome";
+import type { EditorStats } from "./features/editor/editor-buffer";
 import { MediaPreview } from "./ui/media-preview";
 import { OpenFileDialog } from "./ui/open-file-dialog";
 import { StatusBar } from "./ui/status-bar";
@@ -32,9 +32,9 @@ import {
 } from "./ui/selection-toolbar";
 import { TitleBar } from "./ui/title-bar";
 import "./ui/styles/tokens.css";
-import "./ui/styles/typora-theme.css";
 import "./App.css";
 
+const Sidebar = memo(WorkspaceSidebar);
 const MarkdownEditor = lazy(() =>
   import("./features/editor/markdown-editor").then((module) => ({
     default: module.MarkdownEditor,
@@ -43,7 +43,19 @@ const MarkdownEditor = lazy(() =>
 
 function App() {
   const runsInTauri = useMemo(() => isTauriRuntime(), []);
-  const [sidebarVisible, setSidebarVisible] = useState(true);
+  const [sidebarVisible, setSidebarVisible] = useState(() => {
+    try { return localStorage.getItem("mardi.sidebar.visible") !== "false"; }
+    catch { return true; }
+  });
+  const toggleSidebar = useCallback(() => setSidebarVisible((visible) => !visible), []);
+  useEffect(() => {
+    try { localStorage.setItem("mardi.sidebar.visible", String(sidebarVisible)); }
+    catch { /* Visibility still works without persistent storage. */ }
+  }, [sidebarVisible]);
+  const [stats, setStats] = useState<(EditorStats & { generation: number }) | null>(null);
+  const reportStats = useCallback((next: EditorStats, generation: number) => {
+    setStats({ ...next, generation });
+  }, []);
   const [activeMedia, setActiveMedia] = useState<MediaContent | null>(null);
   const mediaGenerationRef = useRef(0);
   const [openFileDialogVisible, setOpenFileDialogVisible] = useState(false);
@@ -65,13 +77,12 @@ function App() {
   const activeDocument = session.document;
   const activePath = activeMedia?.canonicalPath ?? activeMedia?.path ?? activeDocument?.path ?? null;
   const activeTitle = activeMedia?.name ?? activeDocument?.name ?? "mardi";
-  const displayContent = activeDocument?.content ?? welcomeMarkdown;
   const workspaceRoot = useMemo(
     () =>
       activeDocument
         ? findRootPathForFile(workspaceSession.roots, activeDocument.path)
         : null,
-    [activeDocument, workspaceSession.roots],
+    [activeDocument?.path, workspaceSession.roots],
   );
   const visibleError = session.error ?? workspaceSession.error;
   const dismissTextSelection = useCallback(() => setTextSelection(null), []);
@@ -235,21 +246,42 @@ function App() {
     };
   }, [runsInTauri]);
 
-  const handleOpenFolder = async () => {
+  const handleOpenFolder = useCallback(async () => {
     const snapshot = await workspaceSession.openWorkspace();
+    if (snapshot) setSidebarVisible(true);
     const firstDocument = snapshot
       ? flattenMarkdownFiles(snapshot.entries)[0]
       : undefined;
     if (firstDocument) await openEntry(firstDocument, snapshot?.rootPath ?? null);
-  };
+  }, [workspaceSession.openWorkspace, openEntry]);
 
-  const handleChooseFile = async () => {
+  const handleChooseFile = useCallback(async () => {
     const path = await documentSession.chooseFile();
     if (!path) return false;
     return openFileAtPath(path);
-  };
+  }, [documentSession.chooseFile, openFileAtPath]);
 
-  const handleCreateFile = async (
+  const showPathDialog = useCallback(() => setOpenFileDialogVisible(true), []);
+  const selectRecentFile = useCallback((file: { path: string }) => {
+    void openFileAtPath(file.path);
+  }, [openFileAtPath]);
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          event.altKey || !(event.metaKey || event.ctrlKey) || openFileDialogVisible) return;
+      const key = event.key.toLowerCase();
+      if (key === "\\" && !event.shiftKey) toggleSidebar();
+      else if (key === "o") void (event.shiftKey ? handleOpenFolder() : handleChooseFile());
+      else if (key === "p" && event.shiftKey) showPathDialog();
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, [handleChooseFile, handleOpenFolder, openFileDialogVisible, showPathDialog, toggleSidebar]);
+
+  const handleCreateFile = useCallback(async (
     rootPath: string,
     parentPath: string,
     name: string,
@@ -258,18 +290,20 @@ function App() {
     if (!entry) return false;
     await openEntry(entry, rootPath);
     return true;
-  };
+  }, [workspaceSession.createFile, openEntry]);
 
-  const handleCreateDirectory = async (
+  const handleCreateDirectory = useCallback(async (
     rootPath: string,
     parentPath: string,
     name: string,
   ) =>
     Boolean(
       await workspaceSession.createDirectory(rootPath, parentPath, name),
-    );
+    ), [workspaceSession.createDirectory]);
 
-  const handleRenameEntry = async (
+  const documentPath = activeDocument?.path;
+  const documentName = activeDocument?.name ?? "";
+  const handleRenameEntry = useCallback(async (
     entry: WorkspaceEntry,
     rootPath: string,
     newStem: string,
@@ -280,10 +314,11 @@ function App() {
     if (!renamed) return false;
     void recentFiles.relocate(entry.path, renamed.path);
 
-    if (activeDocument && isPathWithinRoot(activeDocument.path, entry.path)) {
+    if (documentPath && isPathWithinRoot(documentPath, entry.path)) {
       documentSession.relocateDocument(
-        replacePathPrefix(activeDocument.path, entry.path, renamed.path),
-        activeDocument.path === entry.path ? renamed.name : activeDocument.name,
+        documentPath, session.loadGeneration,
+        replacePathPrefix(documentPath, entry.path, renamed.path),
+        documentPath === entry.path ? renamed.name : documentName,
       );
     }
     setActiveMedia((current) => {
@@ -293,30 +328,31 @@ function App() {
       return { ...current, path: nextPath, canonicalPath: nextPath, name: identity === entry.path ? renamed.name : current.name };
     });
     return true;
-  };
+  }, [documentPath, documentName, session.loadGeneration, recentFiles.runAfterPending, recentFiles.relocate,
+    workspaceSession.renameEntry, documentSession.relocateDocument]);
 
-  const handleDeleteEntry = async (
+  const handleDeleteEntry = useCallback(async (
     entry: WorkspaceEntry,
     rootPath: string,
   ) => {
     if (!window.confirm(`要将“${entry.name}”移到废纸篓吗？`)) return false;
 
-    const isActiveDocument = Boolean(
-      activeDocument && isPathWithinRoot(activeDocument.path, entry.path),
-    );
-    if (isActiveDocument && !(await documentSession.confirmDiscardChanges())) {
-      return false;
-    }
+    const isActiveDocument = documentPath && isPathWithinRoot(documentPath, entry.path);
+    const confirmed = isActiveDocument
+      ? await documentSession.confirmDiscardChanges(documentPath, session.loadGeneration)
+      : null;
+    if (isActiveDocument && !confirmed) return false;
 
     const didDelete = await recentFiles.runAfterPending(() =>
       workspaceSession.trashEntry(rootPath, entry.path),
     );
     if (!didDelete) return false;
     void recentFiles.forget(entry.path);
-    if (isActiveDocument) documentSession.discardDocument();
+    if (confirmed) documentSession.discardDocument(confirmed);
     setActiveMedia((current) => current && isPathWithinRoot(current.canonicalPath ?? current.path, entry.path) ? null : current);
     return true;
-  };
+  }, [documentPath, session.loadGeneration, documentSession.confirmDiscardChanges, documentSession.discardDocument,
+    recentFiles.runAfterPending, recentFiles.forget, workspaceSession.trashEntry]);
 
   const dismissError = () => {
     documentSession.dismissError();
@@ -324,47 +360,40 @@ function App() {
   };
 
   return (
-    <div className="app-shell">
+    <div className={activePath ? "app-shell" : "app-shell is-welcome"}>
       <TitleBar
         dirty={documentSession.dirty}
-        onToggleSidebar={() => setSidebarVisible((visible) => !visible)}
+        onToggleSidebar={toggleSidebar}
+        onOpenFile={handleChooseFile}
         sidebarVisible={sidebarVisible}
         title={activeTitle}
       />
 
-      <div className="workspace-layout">
-        {sidebarVisible ? (
-          <WorkspaceSidebar
-            activePath={activePath}
-            canManageFiles={runsInTauri}
-            recentFiles={recentFiles.files}
-            recentFilesError={recentFiles.error}
-            recentFilesLoading={recentFiles.loading}
-            onSelectRecentFile={(file) => void openFileAtPath(file.path)}
-            onRemoveRecentFile={(path) => void recentFiles.forget(path)}
-            onRetryRecentFiles={() => void recentFiles.reload()}
-            onCreateDirectory={handleCreateDirectory}
-            onCreateFile={handleCreateFile}
-            onDeleteFile={handleDeleteEntry}
-            onExpandPath={workspaceSession.expandPath}
-            onOpenFile={() => setOpenFileDialogVisible(true)}
-            onOpenFolder={() => void handleOpenFolder()}
-            onRefreshFiles={workspaceSession.refreshAll}
-            onRemoveRoot={(rootPath) =>
-              void workspaceSession.removeRoot(rootPath)
-            }
-            onRetryRoot={(rootPath) =>
-              void workspaceSession.retryRoot(rootPath)
-            }
-            onRenameFile={handleRenameEntry}
-            onSelectEntry={(entry, rootPath) =>
-              void openEntry(entry, rootPath)
-            }
-            onToggleRoot={workspaceSession.toggleRoot}
-            onTogglePath={workspaceSession.togglePath}
-            roots={workspaceSession.roots}
-          />
-        ) : null}
+      <div className={sidebarVisible ? "workspace-layout" : "workspace-layout is-sidebar-hidden"}>
+        <Sidebar
+          activePath={activePath}
+          canManageFiles={runsInTauri}
+          recentFiles={recentFiles.files}
+          recentFilesError={recentFiles.error}
+          recentFilesLoading={recentFiles.loading}
+          onSelectRecentFile={selectRecentFile}
+          onRemoveRecentFile={recentFiles.forget}
+          onRetryRecentFiles={recentFiles.reload}
+          onCreateDirectory={handleCreateDirectory}
+          onCreateFile={handleCreateFile}
+          onDeleteFile={handleDeleteEntry}
+          onExpandPath={workspaceSession.expandPath}
+          onOpenFile={showPathDialog}
+          onOpenFolder={handleOpenFolder}
+          onRefreshFiles={workspaceSession.refreshAll}
+          onRemoveRoot={workspaceSession.removeRoot}
+          onRetryRoot={workspaceSession.retryRoot}
+          onRenameFile={handleRenameEntry}
+          onSelectEntry={openEntry}
+          onToggleRoot={workspaceSession.toggleRoot}
+          onTogglePath={workspaceSession.togglePath}
+          roots={workspaceSession.roots}
+        />
 
         <main className="document-pane">
           {activeMedia ? (
@@ -376,6 +405,7 @@ function App() {
                 externalRevision={session.externalRevision}
                 loadGeneration={session.loadGeneration}
                 onChange={documentSession.setContent}
+                onStats={reportStats}
                 onCompositionChange={documentSession.setComposing}
                 onController={documentSession.registerEditor}
                 onTextSelection={setTextSelection}
@@ -384,18 +414,13 @@ function App() {
               />
             </Suspense>
           ) : (
-            <MarkdownPreview
-              content={displayContent}
-              document={activeDocument}
-              onTextSelection={activeDocument ? setTextSelection : undefined}
-              workspaceRoot={workspaceRoot}
-            />
+            <Welcome onOpenFile={handleChooseFile} onOpenFolder={handleOpenFolder} onOpenPath={showPathDialog} />
           )}
         </main>
       </div>
 
       <StatusBar
-        content={displayContent}
+        stats={stats?.generation === session.loadGeneration ? stats : null}
         isSaving={session.isSaving}
         kind={activeMedia?.kind ?? (activeDocument ? "markdown" : null)}
       />

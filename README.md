@@ -1,58 +1,48 @@
 # mardi
 
-mardi 是一款 macOS 本地 Markdown 编辑器。打开已有的 `.md` 或 `.markdown` 文件就能写，修改会自动保存到原文件。点击段落可编辑 Markdown 标记，移开光标后，标题、列表和引用恢复排版。
+一款轻量的 macOS Markdown 编辑器。打开本地文件就能写，改动自动保存到原文件。
 
-## 在 Mac 上安装
+在排版好的正文里直接编辑。光标移入段落时显示 Markdown 标记，移开后恢复排版。选中文字后可以复制原始 Markdown，也可以用「引用」或「批注」整理要发给 AI 的内容。
 
-**[下载 macOS 安装包（DMG）](https://github.com/YuanHeDx/mardi/releases/latest/download/mardi-macos-universal.dmg)**
+## Quickstart · 从源码安装
 
-支持 macOS 13 及以上版本，适用于 Apple 芯片和 Intel 芯片。打开 DMG，把 **mardi.app** 拖到「应用程序」，再打开 mardi 并选择本地 Markdown 文件或文件夹。替换旧版前，请先退出 mardi。
+**目前仅支持在自己的 Mac 上从源码编译安装。** 项目暂未取得 Apple 开发者分发签名和公证，GitHub 历史版本中的 DMG 可能被 macOS 拦截。请按下面的步骤构建本机应用。[了解 macOS 的应用验证机制](https://support.apple.com/zh-cn/102445)
 
-安装包使用临时签名，未经 Apple 公证。若 macOS 提示无法验证开发者，可按 Apple 指引在「系统设置 → 隐私与安全性」中允许打开 mardi。[Apple 安装指引](https://support.apple.com/zh-cn/102445)
+### 1. 准备环境
 
-也可以[从源码构建](#从源码构建)，或在 [GitHub Releases](https://github.com/YuanHeDx/mardi/releases) 查看历史版本。
+需要 macOS 13 或更高版本、[Node.js](https://nodejs.org/zh-cn/download)（推荐 24.15 或更新的 24.x 版本，含 npm）、[Rust stable](https://rustup.rs/) 和 Xcode 命令行工具。若尚未安装命令行工具，在终端运行 `xcode-select --install`，等待安装完成。
 
-## 阅读与编辑
+### 2. 编译应用
 
-- **原地编辑**。点击表格可编辑整块 Markdown，点击任务框可勾选或撤销。复制选区会保留 Markdown 标记。输入中文时，自动保存会等待输入法提交候选词。
-- **文件夹和最近文件**。侧栏可同时展开多个文件夹，支持新建、重命名和移到废纸篓。重启后会恢复文件夹的展开状态，并保留最近打开的 100 个文件。
-- **本地媒体**。在正文里预览相对路径图片，从文件树打开图片或播放视频。应用只读取获得授权的本地文件，远程图片显示为占位符。
-- **保存与导航**。停止输入后自动保存，按 `⌘S` 可立即保存。普通点击编辑链接，按住 `⌘` 点击可打开 HTTP(S) 链接或跳到文内锚点。
-
-## 从源码构建
-
-需要 macOS 13 或更新版本、Xcode Command Line Tools、Node.js 24.15 或更新的 24.x 版本（含 npm），以及 Rust stable。用 `xcode-select --install` 安装 Apple 命令行工具。[Node.js 下载](https://nodejs.org/en/download) · [Rust 安装](https://rustup.rs/)
+在终端依次运行以下命令。首次编译需要联网下载依赖。
 
 ```sh
 git clone https://github.com/YuanHeDx/mardi.git
 cd mardi
 npm ci
-APPLE_SIGNING_IDENTITY=- npm run tauri build -- --bundles dmg -- --locked
-open src-tauri/target/release/bundle/dmg
+npm run tauri build -- --bundles app -- --locked
+codesign --force --sign - --timestamp=none src-tauri/target/release/bundle/macos/mardi.app
+open src-tauri/target/release/bundle/macos
 ```
 
-在打开的 Finder 窗口中双击 DMG，再将 **mardi.app** 拖到「应用程序」。
+### 3. 安装并打开
 
-## 开发和测试
+在弹出的访达窗口里，将 **mardi.app** 拖入「应用程序」。如果已有旧版，先退出并备份旧版应用。启动 mardi，按 `⌘O` 打开一篇 Markdown 文档，或按 `⇧⌘O` 打开整个文件夹。
 
-桌面端使用 Tauri 2 和 Rust，编辑器使用 React、TypeScript 和 CodeMirror 6。在仓库根目录执行 `npm ci` 后，可使用以下命令。
+## 常用操作
 
-| 命令 | 用途 |
+| 操作 | 快捷键 |
 | --- | --- |
-| `npm run tauri dev` | 启动桌面应用，使用真实文件系统 |
-| `npm run dev` | 在浏览器中预览示例工作区 |
-| `npm test` | 运行前端和交互测试 |
-| `npm run build` | 类型检查并构建前端 |
-| `cargo test --locked --manifest-path src-tauri/Cargo.toml` | 运行原生文件与工作区测试 |
+| 打开文件 / 文件夹 | `⌘O` / `⇧⌘O` |
+| 通过路径打开 | `⇧⌘P` |
+| 显示或隐藏侧栏 | `⌘\` |
+| 查找与替换 | `⌘F` |
+| 立即保存 | `⌘S` |
 
-欢迎通过 GitHub Issues 提交问题。报告编辑或保存异常时，请附 macOS 版本、复现步骤和一小段可公开的 Markdown 示例。[架构说明](docs/architecture.md)
+在侧栏输入文件名即可筛选。匹配的目录会自动展开，也可以手动收起。清空搜索后，目录树会恢复原来的展开状态。
 
-## 发布 macOS 安装包
+## 参与开发
 
-合并 PR 到 `main` 后，[GitHub Actions](https://github.com/YuanHeDx/mardi/actions/workflows/release-macos.yml) 会从合并后的提交构建通用 DMG，校验双架构、签名和磁盘映像，再发布到 GitHub Releases。README 顶部的下载链接会自动指向最新成功发布的安装包。首次构建完成后，下载链接即可使用。后续构建期间仍可下载上一版。
+安装依赖后，运行 `npm run tauri dev` 启动桌面开发版。运行 `npm test` 和 `cargo test --locked --manifest-path src-tauri/Cargo.toml` 执行前端和原生测试。
 
-每次自动发布使用 `main-<完整提交 SHA>` 标签，可以追溯到对应源码。维护者也可以继续推送与应用版本一致的标签（如 `v0.3.0`）来发布命名版本。
-
-## 许可证
-
-本项目采用 [MIT 许可证](LICENSE)。
+[架构说明](docs/architecture.md) · [反馈问题](https://github.com/YuanHeDx/mardi/issues) · [MIT 许可证](LICENSE)

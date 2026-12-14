@@ -36,7 +36,6 @@ vi.mock("./features/editor/markdown-editor", () => ({
 }));
 vi.mock("./ui/title-bar", () => ({ TitleBar: () => null }));
 vi.mock("./ui/status-bar", () => ({ StatusBar: () => null }));
-vi.mock("./ui/markdown-preview", () => ({ MarkdownPreview: () => null }));
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -47,6 +46,7 @@ let host: HTMLElement;
 let root: Root;
 let notify: () => void;
 beforeEach(() => {
+  localStorage.clear();
   state.document = null;
   state.roots = [];
   state.openPath.mockReset().mockResolvedValue(true);
@@ -65,6 +65,29 @@ beforeEach(() => {
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => { flushSync(() => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+
+describe("writing shortcuts", () => {
+  it("reserves shortcuts for committed input and keeps the sidebar mounted", () => {
+    vi.mocked(invoke).mockResolvedValue([]);
+    flushSync(() => root.render(<App />));
+    const shortcut = (key: string, options?: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", { key, metaKey: true, cancelable: true, ...options });
+      flushSync(() => window.dispatchEvent(event));
+      return event.defaultPrevented;
+    };
+    const sidebar = state.sidebar;
+    expect(shortcut("\\", { isComposing: true })).toBe(false);
+    expect(host.querySelector(".is-sidebar-hidden")).toBeNull();
+    expect(shortcut("\\")).toBe(true);
+    expect(host.querySelector(".is-sidebar-hidden")).toBeTruthy();
+    expect(state.sidebar).toBeTruthy();
+    expect(state.sidebar?.activePath).toBe(sidebar?.activePath);
+    expect(localStorage.getItem("mardi.sidebar.visible")).toBe("false");
+    expect(shortcut("P", { shiftKey: true })).toBe(true);
+    expect(host.querySelector('[role="dialog"] input')).toBe(document.activeElement);
+    expect(shortcut("\\")).toBe(false);
+  });
+});
 
 describe("native system-open request lifecycle", () => {
   it("keeps a backend-popped startup batch while workspace roots hydrate", async () => {
